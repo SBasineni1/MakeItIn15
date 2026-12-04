@@ -16,6 +16,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from export_classes import export as export_classes
+
 NETWORK = Path(__file__).resolve().parent
 ROOT = NETWORK.parent
 SITE = ROOT / "docs"
@@ -25,8 +27,12 @@ COPIES = {
     NETWORK / "editor" / "index.html": "index.html",
     NETWORK / "editor" / "editor.css": "editor.css",
     NETWORK / "editor" / "editor.js": "editor.js",
+    NETWORK / "editor" / "planner.html": "planner.html",
+    NETWORK / "editor" / "planner.css": "planner.css",
+    NETWORK / "editor" / "planner.js": "planner.js",
     GRAPH: "graph.json",
     PATHS: "manual_paths.geojson",
+    NETWORK / "footprints.geojson": "footprints.geojson",  # building outlines for the route checker
 }
 
 
@@ -41,6 +47,7 @@ def copy(term):
     SITE.mkdir(exist_ok=True)
     for src, name in COPIES.items():
         shutil.copyfile(src, SITE / name)
+    export_classes(term, SITE / "classes.json")  # the class list for the route checker, planner.html
     (SITE / ".nojekyll").touch()  # serve files as they are, without Jekyll
     print(f"copied the map to {SITE.relative_to(ROOT)}/")
 

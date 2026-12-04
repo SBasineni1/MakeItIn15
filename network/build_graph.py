@@ -9,7 +9,8 @@ plus a margin. Downloads (cached in network/cache/, skipped when present):
 Adds the hand-drawn paths in network/manual_paths.geojson (drawn in the
 editor, network/editor/serve.py) as edges with source="manual", and the doors
 in network/doors.geojson (fetch_doors.py) with an estimated way through each
-building (source="door" / "indoor_estimate"; see add_doors).
+building along a spine down the middle of its wings (source="door" /
+"indoor_estimate"; see add_doors).
 
 Writes:
   cache/campus_walk.graphml   directed graph; every edge has length (m),
@@ -38,8 +39,9 @@ import osmnx as ox
 import rasterio
 import rasterio.merge
 import requests
+import shapely
 import shapely.affinity
-from shapely.geometry import Point, shape
+from shapely.geometry import LineString, MultiLineString, Point, shape
 from shapely.strtree import STRtree
 
 import export_web
@@ -70,12 +72,21 @@ END_SNAP_M = 15.0
 MANUAL_TAGS = ["highway", "surface", "wheelchair", "step_count", "name", "note"]
 # Doors (Cornell's entrance inventory) left out of the graph: not for people, or
 # unusable. The access codes are undocumented; "Inside" is read as exit only.
+# The inventory's interior_access field is not used: it is "No" on most doors of
+# buildings like Morrison and Riley-Robb, and skipping those left each with one door.
 DOOR_SKIP_TYPES = {"Utility", "Utility Multiple", "Garage"}
 DOOR_SKIP_ACCESS = {"Sealed", "Blocked/Unusable", "Unusable/Blocked"}
 DOOR_SKIP_LOADING = {"Loading", "Service", "Both"}
 DOOR_EXIT_ACCESS = {"Inside", "Inside Night"}
 DOOR_CONNECT_M = 25.0   # a door joins the nearest path this close
 PIN_FOOTPRINT_M = 15.0  # a building's map pin this close to a footprint routes into it
+# A building's spine (the middle of each wing, standing in for its main hallways)
+# is the medial axis of its footprint, from a Voronoi diagram of the outline
+# sampled every SPINE_STEP_M. A branch from a dead end to a junction shorter
+# than SPINE_SPUR x the junction's distance to the walls points into a corner
+# and is pruned.
+SPINE_STEP_M = 1.0
+SPINE_SPUR = 1.5
 
 
 def routable_buildings(term):
@@ -252,9 +263,75 @@ def add_manual_paths(G, snapper, path, bbox):
 def door_use(p):
     """'in_out', 'out' (exit only), or None for a door people can't use to get in or out."""
     if (p["type"] in DOOR_SKIP_TYPES or p["access_control"] in DOOR_SKIP_ACCESS
-            or p["loading_service"] in DOOR_SKIP_LOADING or p["interior_access"] == "No" or not p["fac_code"]):
+            or p["loading_service"] in DOOR_SKIP_LOADING or not (p["fac_code"] or "").strip()):
         return None
     return "out" if p["type"] == "Exit Only" or p["access_control"] in DOOR_EXIT_ACCESS else "in_out"
+
+
+def building_spine(poly):
+    """A footprint's spine: its medial axis, corner spurs pruned, as LineStrings (same units as poly).
+
+    The Voronoi diagram of points sampled along the outline has edges inside
+    the polygon that run down the middle of every wing; keeping only those
+    gives a network that can't leave the building.
+    """
+    poly = poly.simplify(0.3)
+    if poly.is_empty or poly.area < 1:
+        return []
+    samples = shapely.MultiPoint(shapely.get_coordinates(shapely.segmentize(poly.boundary, SPINE_STEP_M)))
+    inner = poly.buffer(-0.05)
+    S = nx.Graph()
+    for e in shapely.get_parts(shapely.voronoi_polygons(samples, only_edges=True)):
+        if inner.contains(e):
+            c = [tuple(np.round(p, 2)) for p in shapely.get_coordinates(e)]
+            for a, b in zip(c, c[1:]):
+                if a != b:
+                    S.add_edge(a, b, length=math.dist(a, b))
+    if not S:
+        return []
+    S = S.subgraph(max(nx.connected_components(S), key=len)).copy()
+    walls = poly.boundary
+    changed = True
+    while changed:
+        changed = False
+        for leaf in [n for n in S if S.degree(n) == 1]:
+            if leaf not in S or S.degree(leaf) != 1:
+                continue
+            branch, prev, cur, length = [], None, leaf, 0.0
+            while True:
+                branch.append(cur)
+                nxt = next(m for m in S[cur] if m != prev)
+                length += S[cur][nxt]["length"]
+                prev, cur = cur, nxt
+                if S.degree(cur) != 2:
+                    break
+            # cur is a junction (prune a short branch) or the other dead end (the spine is one line; keep it)
+            if S.degree(cur) >= 3 and length < SPINE_SPUR * walls.distance(Point(cur)):
+                S.remove_nodes_from(branch)
+                changed = True
+    merged = shapely.line_merge(MultiLineString([[a, b] for a, b in S.edges()]))
+    return [line.simplify(0.5) for line in shapely.get_parts(merged)]
+
+
+def split_at_nearest(lines, points):
+    """Each line's vertices with the nearest point on any line to each of points inserted.
+
+    Returns (vertex chains, the inserted point for each of points).
+    """
+    inserts = [[] for _ in lines]
+    attach = []
+    for p in points:
+        i = min(range(len(lines)), key=lambda k: lines[k].distance(p))
+        d = lines[i].project(p)
+        q = lines[i].interpolate(d)
+        inserts[i].append((d, (q.x, q.y)))
+        attach.append((q.x, q.y))
+    chains = []
+    for line, extra in zip(lines, inserts):
+        coords = shapely.get_coordinates(line)
+        along = np.concatenate([[0.0], np.cumsum(np.hypot(*np.diff(coords, axis=0).T))])
+        chains.append([tuple(c) for _, c in sorted([*zip(along, map(tuple, coords)), *extra])])
+    return chains, attach
 
 
 def add_doors(G, snapper, doors_path, footprints_path, bbox):
@@ -262,17 +339,25 @@ def add_doors(G, snapper, doors_path, footprints_path, bbox):
 
     Each usable door becomes a node with a short footway to the nearest path
     within DOOR_CONNECT_M (one way, outwards, for exit-only doors). Inside, each
-    building gets one hub node, at its footprint's centroid, joined to every
-    door by a straight corridor edge (source "indoor_estimate"), so walking
-    through a building costs door -> centre -> door. Corridors and footways
-    keep the door's survey fields (door_access, door_type, ...) for routing
-    profiles to filter on; nothing here decides which locks students can open.
+    building gets a spine down the middle of its wings (building_spine), standing
+    in for its main hallways, and a hub on the spine nearest the footprint's
+    centre, where classes route to (standing in for the walk to a classroom).
+    Each door joins the nearest point of the spine, so walking into or through
+    a building follows the spine and never leaves the footprint. Indoor edges
+    have highway "corridor" and source "indoor_estimate"; a door's link to the
+    spine keeps the door's survey fields (door_access, door_type, ...) for
+    routing profiles to filter on; nothing here decides which locks students can
+    open. Parts of a building that don't touch get a spine each, joined only by
+    outdoor (or drawn) paths; the hub is on the largest part. A part too small
+    for a spine routes its doors straight to a point inside it.
     Returns {fac_code: hub node}.
     """
     if not doors_path.exists():
         return {}
     left, bottom, right, top = bbox
-    footprints = {f["properties"]["fac_code"]: f for f in json.loads(footprints_path.read_text())["features"]}
+    footprints = {}  # fac_code -> [features]; a few buildings have several footprints
+    for f in json.loads(footprints_path.read_text())["features"]:
+        footprints.setdefault((f["properties"]["fac_code"] or "").strip(), []).append(f)
     by_building, connected, skipped = {}, 0, 0
     for f in json.loads(doors_path.read_text())["features"]:
         p = f["properties"]
@@ -283,7 +368,7 @@ def add_doors(G, snapper, doors_path, footprints_path, bbox):
             continue
         tags = {"door_id": p["door_id"], "door_type": p["type"], "door_access": p["access_control"],
                 "door_auto_opener": p["auto_opener"], "door_main": p["primary_"], "door_use": use}
-        building = footprints[p["fac_code"]]["properties"]["name"]
+        building = footprints[p["fac_code"]][0]["properties"]["name"]
         d = snapper.new_node(snapper.metres(x, y), door=p["door_id"], building=building, **tags)
         by_building.setdefault(p["fac_code"], []).append((d, tags))
         n, joined = snapper.join(snapper.metres(x, y), DOOR_CONNECT_M, create=False)
@@ -292,17 +377,53 @@ def add_doors(G, snapper, doors_path, footprints_path, bbox):
             snapper.add_edge(d, n, both_ways=use == "in_out", snap_to=False, highway="footway",
                              source="door", confidence=0.8, **tags)
             connected += 1
-    hubs = {}
+    hubs, spined = {}, 0
+    indoor = dict(snap_to=False, highway="corridor", indoor="yes", source="indoor_estimate", confidence=0.5)
     for fac, doors in by_building.items():
-        poly = shape(footprints[fac]["geometry"])
-        c = poly.centroid if poly.contains(poly.centroid) else poly.representative_point()
-        hub = snapper.new_node(snapper.metres(c.x, c.y), hub=fac, building=footprints[fac]["properties"]["name"])
-        hubs[fac] = hub
-        for d, tags in doors:
-            snapper.add_edge(hub, d, snap_to=False, highway="corridor", indoor="yes",
-                             source="indoor_estimate", confidence=0.5, **tags)
+        name = footprints[fac][0]["properties"]["name"]
+        geom = shapely.affinity.scale(shapely.union_all([shape(f["geometry"]).buffer(0) for f in footprints[fac]]),
+                                      snapper.kx, snapper.ky, origin=(0, 0))
+        if not geom.is_valid:
+            geom = geom.buffer(0)
+        parts = sorted(shapely.get_parts(geom), key=lambda p: -p.area)
+        door_xy = [snapper.xy(d) for d, _ in doors]
+        door_part = [min(range(len(parts)), key=lambda k: parts[k].distance(Point(*p))) for p in door_xy]
+        nodes = {}  # (x, y) in metres -> node, per building
+
+        def node(xy):
+            key = (round(xy[0], 2), round(xy[1], 2))
+            if key not in nodes:
+                nodes[key] = snapper.new_node(np.array(key), spine=fac, building=name)
+            return nodes[key]
+
+        for k, part in enumerate(parts):
+            mine = [i for i, pk in enumerate(door_part) if pk == k]
+            if not mine and k:
+                continue
+            lines = building_spine(part)
+            targets = [Point(*door_xy[i]) for i in mine]
+            if k == 0:
+                targets.append(part.centroid)
+            if lines:
+                spined += 1
+                chains, attach = split_at_nearest(lines, targets)
+                for chain in chains:
+                    for a, b in zip(chain, chain[1:]):
+                        if node(a) != node(b):
+                            snapper.add_edge(node(a), node(b), **indoor)
+            else:  # too small for a spine: one point inside it
+                c = part.representative_point()
+                attach = [(c.x, c.y)] * len(targets)
+            for i, q in zip(mine, attach):
+                d, tags = doors[i]
+                snapper.add_edge(d, node(q), **indoor, **tags)
+            if k == 0:
+                hub = node(attach[-1])
+                G.nodes[hub].update(hub=fac)
+                hubs[fac] = hub
     print(f"added {sum(map(len, by_building.values()))} doors in {len(hubs)} buildings "
-          f"({connected} joined to a path within {DOOR_CONNECT_M:.0f} m); skipped {skipped} unusable doors")
+          f"({connected} joined to a path within {DOOR_CONNECT_M:.0f} m; {spined} building parts with a spine); "
+          f"skipped {skipped} unusable doors")
     return hubs
 
 
@@ -325,7 +446,7 @@ def snap_buildings(G, buildings, footprints_path):
     """
     main = max(nx.strongly_connected_components(G), key=len)
     hubs = {fac: n for n, fac in G.nodes(data="hub") if fac and n in main}
-    ids = np.array([n for n, d in G.nodes(data=True) if n in main and not d.get("door") and not d.get("hub")])
+    ids = np.array([n for n, d in G.nodes(data=True) if n in main and not d.get("door") and not d.get("spine")])
     lat = np.radians([G.nodes[n]["y"] for n in ids])
     lng = np.radians([G.nodes[n]["x"] for n in ids])
     footprints, tree = [], None
@@ -379,7 +500,7 @@ def main(term):
         raise RuntimeError(f"{len(missing)} nodes have no elevation; is the DEM covering the bbox?")
     add_climb(G)
 
-    G = ox.simplify_graph(G, edge_attrs_differ=SPLIT_ON,
+    G = ox.simplify_graph(G, node_attrs_include=["hub", "door"], edge_attrs_differ=SPLIT_ON,
                           edge_attr_aggs={"length": sum, "climb": sum, "descent": sum})
     out = CACHE / "campus_walk.graphml"
     ox.save_graphml(G, out)

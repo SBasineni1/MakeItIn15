@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Can you make it in 15?</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.css">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@400;500;600;700;800&display=swap">
+<link rel="stylesheet" href="planner.css">
+</head>
+<body>
+<main class="frame">
+  <aside class="panel">
+    <header class="head">
+      <h1>Can you<br>make it<br>in 15?</h1>
+      <p class="meta" id="meta">Cornell<br>Ithaca, NY</p>
+    </header>
+    <p class="lede">Add your classes to see whether you can walk between them before the next one starts.
+      Times follow our campus walking map and slow down uphill.</p>
+
+    <section class="add" aria-labelledby="add-label">
+      <div class="row-label"><span id="add-label">Add a class</span>
+        <button type="button" id="custom-toggle" class="link">Not listed? Add it by hand</button></div>
+      <input id="q" type="search" placeholder="Course or title, e.g. BEE 2510" autocomplete="off" spellcheck="false" disabled
+        aria-labelledby="add-label">
+      <div id="results" hidden></div>
+      <form id="custom" hidden>
+        <label>Name <input id="c-name" placeholder="e.g. CS 5780"></label>
+        <label>Building <select id="c-building" required></select></label>
+        <fieldset>
+          <legend>Days</legend>
+          <label><input type="checkbox" value="M">Mon</label>
+          <label><input type="checkbox" value="T">Tue</label>
+          <label><input type="checkbox" value="W">Wed</label>
+          <label><input type="checkbox" value="R">Thu</label>
+          <label><input type="checkbox" value="F">Fri</label>
+        </fieldset>
+        <div class="times">
+          <label>Starts <input id="c-start" type="time" required value="10:10"></label>
+          <label>Ends <input id="c-end" type="time" required value="11:00"></label>
+        </div>
+        <p id="c-error" class="error" hidden></p>
+        <div class="form-actions">
+          <button type="submit" class="block">Add class</button>
+          <button type="button" id="custom-cancel" class="link">Cancel</button>
+        </div>
+      </form>
+    </section>
+
+    <section aria-labelledby="sched-label">
+      <div class="bar">
+        <h2 id="sched-label">Daily schedule</h2>
+        <div class="days" role="tablist" aria-label="Day">
+          <button role="tab" data-day="M">Mon</button>
+          <button role="tab" data-day="T">Tue</button>
+          <button role="tab" data-day="W">Wed</button>
+          <button role="tab" data-day="R">Thu</button>
+          <button role="tab" data-day="F">Fri</button>
+        </div>
+      </div>
+      <ol id="schedule"></ol>
+      <p id="schedule-empty" class="empty"></p>
+    </section>
+
+    <section class="options" aria-label="Walking options">
+      <div class="opt">
+        <label for="speed">Walking speed</label>
+        <output id="speed-out" for="speed">5.0 km/h</output>
+      </div>
+      <input id="speed" type="range" min="2.5" max="6.5" step="0.1" value="5" aria-describedby="speed-hint">
+      <p id="speed-hint" class="hint">5 km/h is an average pace on flat ground.</p>
+      <label class="opt toggle">Step-free route (no stairs or steep paths)
+        <input id="stepfree" type="checkbox" role="switch"></label>
+      <p class="fine">Times don't include packing up, crowds, or waiting for elevators.
+        <a href="./">Open the path editor</a></p>
+      <p id="status" role="status">Loading the walking map…</p>
+    </section>
+  </aside>
+
+  <section class="mapwrap" aria-label="Map of the selected walk">
+    <div id="map"></div>
+    <div class="est" id="est" hidden>
+      <p class="est-time" id="est-time"></p>
+      <p class="est-dist" id="est-dist"></p>
+      <p class="est-verdict" id="est-verdict"></p>
+    </div>
+    <div class="caption" id="caption" hidden>
+      <p class="cap-big" id="cap-big"></p>
+      <p class="cap-sub" id="cap-sub"></p>
+    </div>
+    <figure class="profile" id="profile" hidden>
+      <svg id="profile-svg" viewBox="0 0 400 160" preserveAspectRatio="none" aria-hidden="true"></svg>
+      <figcaption id="profile-cap"></figcaption>
+    </figure>
+  </section>
+</main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.js"></script>
+<script src="planner.js"></script>
+</body>
+</html>

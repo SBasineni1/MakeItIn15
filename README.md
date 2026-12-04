@@ -102,12 +102,16 @@ opener and main-entrance flag) and building footprints from
 `gis.fcs.cornell.edu` into `network/doors.geojson` and
 `network/footprints.geojson` (committed, so builds don't depend on that
 server). `build_graph.py` then adds each usable door, joined to the nearest
-path within 25 m (one way, outwards, for exit-only doors), and gives each
-building one hub at its footprint's centre with a corridor edge to every door.
-Walking through a building is therefore estimated as door → centre → door,
-with `source = "indoor_estimate"` and confidence 0.5; classes route to the hub
-of their building rather than to the nearest path. Utility, garage, loading and
-sealed doors are left out. The access codes (`Key All`, `Card`, `Key Night`,
+path within 25 m (one way, outwards, for exit-only doors). Inside, each
+building gets a spine: the medial axis of its footprint, a line down the middle
+of every wing standing in for its main hallways, so indoor routes follow the
+building's shape and never cross courtyards or open ground. Each door joins the
+nearest point of the spine, and classes route to a hub on the spine nearest the
+footprint's centre (standing in for the walk to a classroom), so walking into
+or through a building follows the spine, with `source = "indoor_estimate"` and
+confidence 0.5. Utility, garage, loading/service and sealed doors are left out;
+the inventory's `interior_access` field isn't used, since it marks most doors of
+some buildings (Morrison, Riley-Robb) "No". The access codes (`Key All`, `Card`, `Key Night`,
 ...) aren't documented, so they are kept on the edges as `door_access` for a
 routing profile to filter, not applied here. Where the estimate is wrong (wings
 that don't connect, buildings joined inside, floors), draw the real route in the
@@ -122,7 +126,18 @@ change is then committed to `network/manual_paths.geojson` on `main`; if a
 teammate saved in the meantime, the two edits are merged by path, so neither is
 lost. Every bad edit can be reverted from git history.
 
-When that file changes on `main`, `.github/workflows/build-graph.yml` runs
+### Route checker
+
+https://sbasineni1.github.io/MakeItIn15/planner.html lets anyone add their classes (searched
+from `docs/classes.json`, or entered by hand) and see, for each pair of back-to-back classes, the
+walk on the fastest route against the time between them, with up to two alternative routes. The
+walking speed slider rescales the times (5 km/h is the analysis's pace), and **Avoid stairs and
+steep paths** drops steps and path segments steeper than 8.33%. Classes are kept in the browser.
+Its source is `network/editor/planner.*`; `network/publish.py` copies it to `docs/` and writes
+`docs/classes.json` with `network/export_classes.py`. To preview it locally:
+`python3 -m http.server -d docs 8000`, then open http://localhost:8000/planner.html.
+
+When `network/manual_paths.geojson` changes on `main`, `.github/workflows/build-graph.yml` runs
 `network/publish.py FA26`, which rebuilds the graph and copies it, the map and
 the drawn paths into `docs/`, and commits `docs/`; the site updates a few
 minutes after a save. Run it by hand from the repo's Actions tab with **Run

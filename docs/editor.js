@@ -50,7 +50,7 @@ const snapRing = L.circleMarker([0, 0], { renderer: R.pins, radius: 8, color: "#
 let G = null, index = null, origin = null;
 const pairs = (g) => { const out = []; for (let i = 0; i < g.length; i += 2) out.push([g[i], g[i + 1]]); return out; };
 function edgeClass(e) {
-  if (G.attrs[e[5]][0] === "corridor") return "indoor";  // door to building centre, a guess (build_graph.add_doors)
+  if (G.attrs[e[5]][0] === "corridor") return "indoor";  // along the building's spine to its centre, a guess (build_graph.add_doors)
   if (G.attrs[e[5]][0] === "steps") return "steps";
   if (e[2] < 8) return "flat";  // grades on short segments are mostly elevation noise
   const g = Math.max(e[3], e[4]) / e[2];
